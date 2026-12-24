@@ -1,0 +1,248 @@
+\section{Methodology: Masking Mechanisms}
+\label{sec:method}
+
+
+
+
+
+\begin{table*}[t]
+\caption{Notation. Indices run over tasks $t = 1, \dots, T$ with $T = 5$, and over prior tasks $j \in \mathcal{P} = \{1, \dots, T-1\}$.}
+\label{tab:notation}
+\centering
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Symbol} & \textbf{Meaning} \\
+\midrule
+$f_\theta$, $W_0$ & base model and its frozen pretrained weight matrix \\
+$B$, $A$ & low-rank LoRA factors, $B \in \mathbb{R}^{d_{\text{out}} \times r}$, $A \in \mathbb{R}^{r \times d_{\text{in}}}$ \\
+$r$, $\alpha$ & LoRA rank ($r = 16$) and scaling ($\alpha = 32$) \\
+$W$ & adapted weight, $W = W_0 + \alpha BA$ \\
+$t$, $T$ & task index and number of tasks ($T = 5$) \\
+$\mathcal{D}_t$ & training split of task $t$ \\
+$\mathcal{D}$ & held-out calibration set ($64$ Alpaca samples) \\
+$m$ & binary mask over the trainable coordinates, $m \in \{0,1\}^{|A|+|B|}$ \\
+$k$ & selection budget: number of coordinates with $m = 1$ \\
+$g_i$ & gradient-attribution score of coordinate $i$ (\S\ref{sec:mask}) \\
+$\mathcal{L}_j^{(\tau)}$ & evaluation loss on task $j$ after training through task $\tau$ \\
+$\mathcal{P}$ & prior-task set $\{1, \dots, T-1\}$ \\
+$\mathrm{BWT}$ & loss-based backward transfer, Eq.~\eqref{eq:bwt} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\subsection{Problem Formulation}
+\label{sec:problem}
+
+We consider the standard sequential fine-tuning protocol for continual
+learning. A base model $f_\theta$ is adapted
+to task $t$ on its training split $\mathcal{D}_t$ and then evaluated on all
+tasks $j \leq t$. Tasks arrive in a fixed order indexed by
+$t = 1, \dots, T$, with $T=5$ throughout this paper.
+
+We use LoRA adapters, which add a low-rank update
+$\Delta W = BA$ to a frozen pretrained weight matrix $W_0$, where
+$B \in \mathbb{R}^{d_{\mathrm{out}} \times r}$,
+$A \in \mathbb{R}^{r \times d_{\mathrm{in}}}$, and
+$r \ll \min(d_{\mathrm{out}}, d_{\mathrm{in}})$:
+\begin{equation}
+    W = W_0 + \alpha BA.
+\end{equation}
+Table~\ref{tab:notation} summarizes the notation used throughout.
+A binary mask $m \in \{0,1\}^{|A|+|B|}$ restricts optimization to
+coordinates for which $m_i=1$. The mask is constructed once from the
+calibration set before the first task and remains fixed throughout the
+task sequence (Appendix~\ref{app:notation}).
+
+We compare two coordinate-selection rules: \emph{gradient attribution},
+which ranks coordinates by their calibration-set gradient magnitude, and
+\emph{uniform random selection}. For a fixed candidate parameter pool,
+both methods activate the same budget $k$; they therefore differ only in
+which coordinates are selected.
+
+We measure forgetting using loss-based backward transfer:
+\begin{equation}
+\label{eq:bwt}
+\mathrm{BWT}
+=
+\frac{1}{|\mathcal{P}|}
+\sum_{j \in \mathcal{P}}
+\left(
+\mathcal{L}_j^{(T)}-\mathcal{L}_j^{(j)}
+\right),
+\end{equation}
+where $\mathcal{P}=\{1,\dots,T-1\}$. This is the mean increase in
+evaluation loss on prior tasks after completing the full sequence;
+lower values indicate less forgetting.
+
+
+\subsection{The $B=0$ Gradient-Attribution Confound}
+\label{sec:b0}
+
+Standard LoRA initializes $B=0$. For
+\begin{equation}
+    W = W_0 + \alpha BA,
+\end{equation}
+the gradient with respect to $A$ is
+\begin{equation}
+\label{eq:a_grad}
+    \frac{\partial \mathcal{L}}{\partial A}
+    =
+    \alpha B^\top
+    \frac{\partial \mathcal{L}}{\partial W}.
+\end{equation}
+Hence, at initialization,
+\begin{equation}
+    B=0
+    \quad\Longrightarrow\quad
+    \frac{\partial \mathcal{L}}{\partial A}=0.
+\end{equation}
+Gradient attribution therefore assigns zero importance to every
+\texttt{lora\_A} coordinate and selects exclusively from
+\texttt{lora\_B}. In contrast, an unrestricted random mask samples from
+the full LoRA parameter pool, $\texttt{lora\_A}\cup\texttt{lora\_B}$.
+A direct comparison between these masks consequently changes two factors
+at once: the \emph{selection criterion} and the \emph{candidate parameter
+pool}.
+
+To isolate the selection criterion, the candidate pool must therefore be
+matched. Restricting gradient attribution explicitly to
+\texttt{lora\_B} is a null operation under zero initialization, whereas
+restricting the random baseline to \texttt{lora\_B} removes the pool
+mismatch. Our primary comparison accordingly evaluates gradient and
+random selection within the same \texttt{lora\_B} pool; Section~\ref{sec:d1}
+additionally matches their selection density.
+
+This scope excludes Attribution-Guided CL~\citep{liu2026attributionguided},
+which computes attribution from a separately trained model. Because
+$B\neq0$ at scoring time in that procedure, the zero-initialization
+confound identified here does not apply to it.
+
+This confound is specific to standard zero-initialized LoRA. For example,
+PiSSA~\citep{meng2024pissa} initializes both $A$ and $B$ from principal
+singular values, so $B \neq 0$ and Equation~\ref{eq:a_grad} does not
+force the gradient with respect to $A$ to vanish. LoRA+~\citep{hayou2024loraplus}
+addresses related asymmetric optimization dynamics between the two LoRA
+factors. Whether gradient attribution is beneficial under non-zero
+initialization remains an open question.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\subsection{Density-Matched Mask Construction}
+\label{sec:mask}
+
+Let $\mathcal{S}$ denote the candidate set of LoRA coordinates from which
+a mask is selected. For gradient attribution, each coordinate
+$i \in \mathcal{S}$ is scored by its mean absolute gradient over the
+held-out calibration set $\mathcal{D}$:
+\begin{equation}
+\label{eq:grad_score}
+g_i
+=
+\mathbb{E}_{x \sim \mathcal{D}}
+\left[
+\left|
+\frac{\partial \mathcal{L}(x)}{\partial w_i}
+\right|
+\right].
+\end{equation}
+Given a selection budget $k$, the binary mask activates the $k$
+highest-scoring coordinates:
+\begin{equation}
+\label{eq:topk}
+m_i
+=
+\mathbf{1}
+\left[
+i \in
+\operatorname{TopK}
+\left(
+\{g_j\}_{j\in\mathcal{S}},\, k
+\right)
+\right].
+\end{equation}
+
+For uniform random selection, we instead draw independent scores
+\begin{equation}
+\label{eq:random_score}
+u_i \sim \mathrm{Uniform}(0,1),
+\qquad i \in \mathcal{S},
+\end{equation}
+and apply the same top-$k$ operator in Equation~\ref{eq:topk} with
+$u_i$ in place of $g_i$. Thus, once the candidate pool
+$\mathcal{S}$ and budget $k$ are fixed, the two methods differ only in
+the rule used to rank coordinates.
+
+\paragraph{Density-matched comparison.}
+Following the pool confound established in \S\ref{sec:b0}, our primary
+comparison restricts both selection rules to the
+\texttt{lora\_B} coordinate pool, denoted by $\mathcal{B}$.
+Both headline arms activate exactly 10\% of this pool:
+\begin{equation}
+\label{eq:d1_budget}
+k_{\mathrm{D1}}
+=
+1{,}651{,}508.
+\end{equation}
+\emph{Grad-B} applies Equation~\ref{eq:grad_score} within
+$\mathcal{B}$ and selects the top $k_{\mathrm{D1}}$ coordinates,
+whereas \emph{Random-B} selects the same number of coordinates
+uniformly at random from $\mathcal{B}$. The two arms therefore have
+the same candidate pool and the same number of trainable coordinates;
+the selection criterion is the only varying factor.
+
+\paragraph{Reference and control arms.}
+For comparison with the conventional design, \emph{Grad-Full} applies
+gradient attribution with the full LoRA coordinate set
+$\mathcal{A}\cup\mathcal{B}$ as its nominal candidate pool and uses a
+10\% full-pool budget of 2,993,357 coordinates. Under standard
+zero initialization, its selected support nevertheless lies entirely
+within $\mathcal{B}$ by \S\ref{sec:b0}; because its budget is larger
+than $k_{\mathrm{D1}}$, Grad-Full is pool-matched to Random-B in
+effective support but not density-matched. \emph{Random A+B} draws the
+same 10\% full-pool budget uniformly from
+$\mathcal{A}\cup\mathcal{B}$ and therefore constitutes the conventional
+pool-unmatched random baseline.
+
+We additionally use two auxiliary controls where relevant.
+\emph{No mask} is standard LoRA with all adapter coordinates updated.
+\emph{Uniform-B} uses the same \texttt{lora\_B} budget as the matched
+comparison while distributing selections uniformly across LoRA modules;
+it is used only as a module-concentration control in
+\S\ref{sec:module}.
+
+Appendix~\ref{app:notation} summarizes mask construction and sequential
+training.
+ No newline at end of file

@@ -1,0 +1,15 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+At equal parameter count within the \texttt{lora\_B} pool, the random mask achieves lower loss-based BWT in every seed, an advantage that reproduces in mean and direction in a second hardware/software environment and is not an artifact of density. The same paired runs also show lower mean final held-out loss on the prior tasks for Random-B (Grad-B minus Random-B $=+0.0813$, $p=0.023$), although this endpoint result is less leave-one-out robust than the BWT contrast. On the loss-based evidence, the attribution pass is not justified: removing it eliminates a one-time 64-sample calibration forward--backward pass (64 steps), equal to 12.8\% of one 500-step task-training budget, and removes the calibration-data requirement. Accuracy-BWT remains inconclusive at seven seeds, with the pre-specified non-inferiority criterion unmet. All conclusions are scoped to the tested task order and static masks; a per-task adaptive mask and a better-powered accuracy evaluation are the most informative next tests.
+
+\paragraph{Limitations.}
+\label{sec:limitations}
+
+The within-\texttt{lora\_B} finding is limited to static masks,
+a single primary task order, and rank-16 LoRA under standard
+zero initialization. Our primary conclusions are based on loss-based
+BWT, with accuracy validation limited to the two discrete-option tasks.
+Absolute BWT also varies across sessions, so all statistical claims rely
+on within-session paired comparisons (Appendix~\ref{app:nf4_drift}).
+
